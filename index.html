@@ -37,11 +37,44 @@
 
     const getToken = () => localStorage.getItem(KEY);
 
-    function render() {
+    async function fetchLatestRun() {
+      const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/runs?per_page=1&_=${Date.now()}`, {
+        cache: "no-store",
+        headers: {
+          "Accept": "application/vnd.github+json",
+          "Authorization": `Bearer ${getToken()}`
+        }
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data.workflow_runs?.[0] || null;
+    }
+
+    function renderRun(run) {
+      const el = document.getElementById("status");
+      const btn = document.getElementById("btn");
+      if (!run) return;
+      if (run.status === "completed") {
+        const ok = run.conclusion === "success";
+        el.innerHTML = `${ok ? "✅ Готово" : "❌ Ошибка (" + run.conclusion + ")"} (#${run.run_number}) — <a href="${run.html_url}" target="_blank">лог в GitHub</a>`;
+        btn.disabled = false;
+      } else {
+        el.innerHTML = `⏳ Идёт деплой #${run.run_number} (${run.status})... <a href="${run.html_url}" target="_blank">смотреть лог</a>`;
+        btn.disabled = true;
+      }
+    }
+
+    async function render() {
       const has = !!getToken();
       document.getElementById("tokenBox").style.display = has ? "none" : "block";
       document.getElementById("deployBox").style.display = has ? "block" : "none";
-      if (has) checkStatus();
+      if (has) {
+        const run = await fetchLatestRun();
+        renderRun(run);
+        if (run && run.status !== "completed") {
+          setTimeout(() => pollStatus(null, 0), 6000);
+        }
+      }
     }
 
     function saveToken() {
@@ -63,6 +96,9 @@
       btn.disabled = true;
       status.textContent = "Отправляю команду в GitHub...";
 
+      const beforeRun = await fetchLatestRun();
+      const prevId = beforeRun ? beforeRun.id : null;
+
       const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
         method: "POST",
         headers: {
@@ -74,41 +110,30 @@
       });
 
       if (res.status === 204) {
-        status.textContent = "Запущено. Жду статус сборки...";
-        setTimeout(() => pollStatus(), 4000);
+        status.textContent = "⏳ Команда принята, жду старта сборки...";
+        setTimeout(() => pollStatus(prevId, 0), 3000);
       } else {
         status.textContent = `Ошибка ${res.status}: проверь токен и права Actions (Read and write).`;
         btn.disabled = false;
       }
     }
 
-    async function checkStatus() {
-      const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/runs?per_page=1`, {
-        headers: {
-          "Accept": "application/vnd.github+json",
-          "Authorization": `Bearer ${getToken()}`
-        }
-      });
-      if (!res.ok) return null;
-      const data = await res.json();
-      const run = data.workflow_runs?.[0];
-      if (!run) return null;
+    async function pollStatus(prevId, tries) {
+      const run = await fetchLatestRun();
       const el = document.getElementById("status");
-      if (run.status === "completed") {
-        const ok = run.conclusion === "success";
-        el.innerHTML = `${ok ? "✅ Готово" : "❌ Ошибка (" + run.conclusion + ")"} — <a href="${run.html_url}" target="_blank">лог в GitHub</a>`;
-        document.getElementById("btn").disabled = false;
-      } else {
-        el.innerHTML = `⏳ Идёт деплой (${run.status})... <a href="${run.html_url}" target="_blank">смотреть лог</a>`;
-        document.getElementById("btn").disabled = true;
+      if (!run || (prevId && run.id === prevId)) {
+        if (tries < 20) {
+          el.textContent = "⏳ Жду появления новой задачи в GitHub...";
+          setTimeout(() => pollStatus(prevId, tries + 1), 3000);
+        } else {
+          el.textContent = "Задача не появилась — проверь вкладку Actions.";
+          document.getElementById("btn").disabled = false;
+        }
+        return;
       }
-      return run;
-    }
-
-    async function pollStatus() {
-      const run = await checkStatus();
-      if (run && run.status !== "completed") {
-        setTimeout(pollStatus, 6000);
+      renderRun(run);
+      if (run.status !== "completed") {
+        setTimeout(() => pollStatus(null, 0), 6000);
       }
     }
 
